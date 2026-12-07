@@ -26,7 +26,8 @@
     x: '<path d="M18 6L6 18M6 6l12 12"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
     userplus: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/>',
-    check: '<path d="M20 6L9 17l-5-5"/>'
+    check: '<path d="M20 6L9 17l-5-5"/>',
+    assignment: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M16 11l2 2 4-4"/>'
   };
   const icon = n => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 
@@ -80,12 +81,20 @@
       { number: 1, grades: [{ grade: 'A+', min: 90, point: 5 }, { grade: 'A', min: 80, point: 4 }, { grade: 'B', min: 70, point: 3 }, { grade: 'C', min: 60, point: 2 }] },
       { number: 2, grades: [{ grade: 'A+', min: 85, point: 5 }, { grade: 'A', min: 75, point: 4 }, { grade: 'B', min: 65, point: 3 }, { grade: 'C', min: 55, point: 2 }] }
     ],
-    // Sample participation counts (will come from other panels later)
+    // Program assignments: one record per student per programme (group programmes hold the leader only)
+    assignments: [
+      { programId: 'p1', studentId: 's5' }, { programId: 'p1', studentId: 's3' },
+      { programId: 'p2', studentId: 's13' }, { programId: 'p2', studentId: 's2' },
+      { programId: 'p10', studentId: 's8' },
+      { programId: 'p5', studentId: 's4' },
+      { programId: 'p6', studentId: 's13' }
+    ],
+    // Sample participation counts from other panels (added to assignments when checking limits)
     activity: {
       s1: { on: 6, off: 2 }, s2: { on: 2, off: 3 }, s3: { on: 4, off: 7 }, s4: { on: 1, off: 2 },
       s5: { on: 3, off: 9 }, s6: { on: 3, off: 4 }, s7: { on: 1, off: 4 }, s8: { on: 2, off: 1 },
-      s9: { on: 4, off: 2 }, s10: { on: 2, off: 3 }, s11: { on: 5, off: 1 }, s12: { on: 3, off: 1 },
-      s13: { on: 0, off: 2 }, s14: { on: 5, off: 0 }
+      s9: { on: 4, off: 2 }, s10: { on: 2, off: 3 }, s11: { on: 3, off: 1 }, s12: { on: 3, off: 1 },
+      s13: { on: 0, off: 2 }, s14: { on: 2, off: 0 }
     }
   };
 
@@ -93,7 +102,8 @@
     sSearch: '', sCat: '', sTeam: '',
     pSearch: '', pCat: '', pStage: '', pType: '',
     aSearch: '', aStatus: '', aTeam: '', aCat: '',
-    settingsTab: 'limits'
+    settingsTab: 'limits',
+    asCat: '', asProg: '', asSearch: '', asSel: []
   };
 
   /* ---------- Lookups ---------- */
@@ -102,10 +112,22 @@
   const getRule = n => state.rules.find(r => r.number === Number(n));
   const limitFor = id => state.limits[id] || { on: null, off: null };
   const fmtLimit = v => v == null ? '∞' : v;
+  const stageWord = s => s === 'on' ? 'On-stage' : 'Off-stage';
+  const limWord = v => v == null ? 'Unlimited' : v;
+  const progById = id => state.programs.find(p => p.id === id);
+  const progAssigned = pid => state.assignments.filter(a => a.programId === pid);
+  const studentAssignments = sid => state.assignments.filter(a => a.studentId === sid);
+  // participation = sample counts from other panels + assignments made here
+  function studentCounts(sid) {
+    const base = state.activity[sid] || { on: 0, off: 0 };
+    let on = base.on, off = base.off;
+    studentAssignments(sid).forEach(a => { const pr = progById(a.programId); if (pr) { if (pr.stage === 'on') on++; else off++; } });
+    return { on, off };
+  }
 
   function alertRows() {
     return state.students.map(s => {
-      const a = state.activity[s.id] || { on: 0, off: 0 };
+      const a = studentCounts(s.id);
       const lim = limitFor(s.catId);
       const onEx = lim.on != null && a.on > lim.on;
       const offEx = lim.off != null && a.off > lim.off;
@@ -133,6 +155,9 @@
     `<button class="icon-btn danger" title="Delete" aria-label="Delete" data-action="delete-${kind}" data-id="${esc(id)}">${icon('trash')}</button></div>`;
   const stageBadge = s => `<span class="badge ${s === 'on' ? 'green' : 'blue'}">${s === 'on' ? 'On-stage' : 'Off-stage'}</span>`;
   const typeLabel = t => t === 'group' ? 'Group' : 'Individual';
+  // Programme name with its category and type underneath (used wherever a programme is listed)
+  const progLabel = p => `<div class="strong">${esc(p.name)}</div><div class="prog-sub"><span class="badge sm">${esc(catName(p.catId))}</span><span class="badge sm ${p.type === 'group' ? 'violet' : ''}">${typeLabel(p.type)}</span></div>`;
+  const progText = p => `${p.name} — ${catName(p.catId)} · ${typeLabel(p.type)} · ${stageWord(p.stage)}`;
 
   /* ---------- Toasts & Modals ---------- */
   function toast(msg, type = 'success') {
@@ -179,8 +204,8 @@
   }
 
   /* ---------- Views ---------- */
-  const TITLES = { dashboard: 'Dashboard', category: 'Category', team: 'Team', students: 'Students', programs: 'Programs', settings: 'Settings', alert: 'Alert' };
-  const NAV = ['dashboard', 'category', 'team', 'students', 'programs', 'settings', 'alert'];
+  const TITLES = { dashboard: 'Dashboard', category: 'Category', team: 'Team', students: 'Students', programs: 'Programs', assignment: 'Program Assignment', settings: 'Settings', alert: 'Alert' };
+  const NAV = ['dashboard', 'category', 'team', 'students', 'programs', 'assignment', 'settings', 'alert'];
 
   function viewDashboard() {
     const on = state.programs.filter(p => p.stage === 'on').length;
@@ -194,6 +219,7 @@
       <div class="quick">
         <button class="btn primary" data-action="add-student">${icon('plus')}Add student</button>
         <button class="btn" data-action="bulk-students">${icon('userplus')}Bulk add students</button>
+        <button class="btn" data-action="goto" data-to="assignment">${icon('assignment')}Program assignment</button>
         <button class="btn" data-action="add-program">${icon('plus')}Add program</button>
         <button class="btn" data-action="add-team">${icon('plus')}Add team</button>
         <button class="btn" data-action="add-category">${icon('plus')}Add category</button>
@@ -214,7 +240,7 @@
         </div>
         <div class="card">
           <div class="card-head"><h2>Recently added programs</h2><a href="#programs">View all</a></div>
-          ${recentP.length ? `<ul class="mini-list">${recentP.map(p => `<li><div><div class="strong">${esc(p.name)}</div><div class="sub">${esc(catName(p.catId))} · ${typeLabel(p.type)}</div></div>${stageBadge(p.stage)}</li>`).join('')}</ul>` : empty('No programs yet', 'Create your first program.')}
+          ${recentP.length ? `<ul class="mini-list">${recentP.map(p => `<li><div>${progLabel(p)}</div>${stageBadge(p.stage)}</li>`).join('')}</ul>` : empty('No programs yet', 'Create your first program.')}
         </div>
       </div>
       <div class="card" style="margin-top:16px">
@@ -283,19 +309,26 @@
       </div>`;
   }
 
+  function assignedCell(p) {
+    const a = progAssigned(p.id);
+    if (p.type === 'group') {
+      const l = a[0] && state.students.find(x => x.id === a[0].studentId);
+      return l ? `<span class="small">Leader: <b>${esc(l.name)}</b></span>` : '<span class="muted small">No leader yet</span>';
+    }
+    return a.length ? `<span class="badge green">${plural(a.length, 'student')}</span>` : '<span class="muted small">None</span>';
+  }
   function programList() {
     const q = ui.pSearch.trim().toLowerCase();
     const list = state.programs.filter(p =>
       (!q || p.name.toLowerCase().includes(q)) && (!ui.pCat || p.catId === ui.pCat) && (!ui.pStage || p.stage === ui.pStage) && (!ui.pType || p.type === ui.pType));
     if (!state.programs.length) return empty('No programs yet', 'Create the competitions for your fest.', `<button class="btn primary" data-action="add-program">${icon('plus')}Add program</button>`);
     if (!list.length) return empty('No matching programs', 'Try changing the search or filters.');
-    return `<div class="table-wrap"><table class="cards"><thead><tr><th>Program</th><th>Category</th><th>Stage</th><th>Type</th><th>Grading rule</th><th></th></tr></thead><tbody>
+    return `<div class="table-wrap"><table class="cards"><thead><tr><th>Program</th><th>Stage</th><th>Grading rule</th><th>Assigned</th><th></th></tr></thead><tbody>
       ${list.map(p => `<tr>
-        <td data-label="Program" class="strong">${esc(p.name)}</td>
-        <td data-label="Category">${esc(catName(p.catId))}</td>
+        <td data-label="Program">${progLabel(p)}</td>
         <td data-label="Stage">${stageBadge(p.stage)}</td>
-        <td data-label="Type">${typeLabel(p.type)}</td>
         <td data-label="Grading rule">${getRule(p.rule) ? `Rule ${p.rule}` : `<span class="badge red">Rule ${esc(p.rule)} missing</span>`}</td>
+        <td data-label="Assigned">${assignedCell(p)}</td>
         <td class="actions-cell">${rowBtns('program', p.id)}</td></tr>`).join('')}
       </tbody></table></div><div class="list-meta">Showing ${list.length} of ${state.programs.length}</div>`;
   }
@@ -380,7 +413,7 @@
     const ex = all.filter(r => r.exceeded).length;
     return `
       ${pageHead('Alert', 'Students who exceed their category’s participation limits.')}
-      <div class="notice info" style="margin-bottom:14px">Participation counts shown here are sample data. They will come from the other panels in a later phase.</div>
+      <div class="notice info" style="margin-bottom:14px">Counts combine sample participation data (from other panels, coming later) with assignments made on the Program Assignment page.</div>
       <div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr))">
         <div class="card stat"><div class="label">Students</div><div class="value">${all.length}</div></div>
         <div class="card stat ${ex ? 'danger' : ''}"><div class="label">Exceeded</div><div class="value">${ex}</div></div>
@@ -397,8 +430,120 @@
       </div>`;
   }
 
+  /* ---------- Program Assignment ---------- */
+  function normalizeAssign() {
+    if (ui.asCat && ui.asCat !== ALL_ID && !state.categories.some(c => c.id === ui.asCat)) ui.asCat = '';
+    const p = ui.asProg ? progById(ui.asProg) : null;
+    if (!ui.asCat || !p || p.catId !== ui.asCat) ui.asProg = '';
+    if (!ui.asProg) ui.asSel = [];
+  }
+  const asPool = () => ui.asCat === ALL_ID ? state.students : state.students.filter(s => s.catId === ui.asCat);
+  function checkLimit(s, p) {
+    const cur = studentCounts(s.id)[p.stage];
+    const lim = limitFor(s.catId)[p.stage];
+    return { cur, lim, label: stageWord(p.stage), blocked: lim != null && cur + 1 > lim };
+  }
+  const asMatch = s => { const q = ui.asSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || teamName(s.teamId).toLowerCase().includes(q); };
+  function asUnassigned(p) {
+    const ids = new Set(progAssigned(p.id).map(a => a.studentId));
+    return asPool().filter(s => !ids.has(s.id)).map(s => ({ s, c: checkLimit(s, p) }));
+  }
+
+  function viewAssignment() {
+    normalizeAssign();
+    const progs = ui.asCat ? state.programs.filter(p => p.catId === ui.asCat) : [];
+    const progOpts = progs.map(p => `<option value="${esc(p.id)}"${p.id === ui.asProg ? ' selected' : ''}>${esc(progText(p))}</option>`).join('');
+    const progPlaceholder = !ui.asCat ? 'Select a category first' : progs.length ? 'Select programme' : 'No programmes in this category';
+    return `
+      ${pageHead('Program Assignment', 'Assign students to programmes. Group programmes take one group leader.')}
+      <div class="card" style="margin-bottom:16px">
+        <div class="as-controls">
+          ${field('1. Category', `<select class="select" data-as="cat">${opts(state.categories, ui.asCat, 'Select category', [{ id: ALL_ID, name: 'All (general)' }])}</select>`)}
+          ${field('2. Programme', `<select class="select" data-as="prog" ${progs.length ? '' : 'disabled'}><option value="">${progPlaceholder}</option>${progOpts}</select>`)}
+        </div>
+        ${ui.asProg ? `<div class="toolbar" style="border-bottom:0;border-top:1px solid var(--border)"><div class="search">${icon('search')}<input class="input" placeholder="Search students or teams…" data-filter="asSearch" value="${esc(ui.asSearch)}"></div></div>` : ''}
+      </div>
+      <div id="list">${assignmentPanels()}</div>`;
+  }
+
+  function assignmentPanels() {
+    normalizeAssign();
+    if (!ui.asCat) return `<div class="card">${empty('Start by choosing a category', 'Pick a category, then a programme, to see its students.')}</div>`;
+    const p = ui.asProg ? progById(ui.asProg) : null;
+    if (!p) {
+      const has = state.programs.some(x => x.catId === ui.asCat);
+      return `<div class="card">${has ? empty('Choose a programme', 'Select a programme to assign students to it.')
+        : empty('No programmes in this category', 'Create a programme for this category first.', `<button class="btn primary" data-action="goto" data-to="programs">Go to Programs</button>`)}</div>`;
+    }
+    const group = p.type === 'group';
+    const asg = progAssigned(p.id);
+    const leaderTaken = group && asg.length > 0;
+    const unassigned = asUnassigned(p);
+    const eligible = new Set(unassigned.filter(x => !x.c.blocked).map(x => x.s.id));
+    ui.asSel = ui.asSel.filter(id => eligible.has(id) && !leaderTaken);
+    const visible = unassigned.filter(x => asMatch(x.s));
+    const visEligible = visible.filter(x => !x.c.blocked);
+    const blockedAll = unassigned.filter(x => x.c.blocked).length;
+    const allSel = visEligible.length > 0 && visEligible.every(x => ui.asSel.includes(x.s.id));
+    const usage = c => `<span class="${c.blocked ? 'over' : ''}">${c.label} ${c.cur}</span><span class="muted"> / ${limWord(c.lim)}</span>`;
+    const limitText = ui.asCat === ALL_ID ? 'Limits follow each student’s own category.'
+      : `${catName(ui.asCat)} limit — ${stageWord(p.stage)}: ${limWord(limitFor(ui.asCat)[p.stage])}`;
+
+    const availRows = visible.map(({ s, c }) => {
+      const sel = ui.asSel.includes(s.id);
+      const dis = c.blocked || leaderTaken;
+      return `<label class="pick-row ${sel ? 'selected' : ''} ${c.blocked ? 'blocked' : ''}">
+        <input type="${group ? 'radio' : 'checkbox'}" name="as-pick" data-as-pick="${esc(s.id)}" ${sel ? 'checked' : ''} ${dis ? 'disabled' : ''}>
+        <div class="pick-main"><div class="strong">${esc(s.name)}</div><div class="muted small">${esc(catName(s.catId))} · ${esc(teamName(s.teamId))}</div></div>
+        <div class="pick-side">${usage(c)}${c.blocked ? `<div><span class="badge red sm">Limit reached</span></div>` : ''}</div>
+      </label>`;
+    }).join('');
+
+    let availBody;
+    if (!asPool().length) availBody = empty('No students in this category', 'Add students to this category first.', `<button class="btn primary" data-action="goto" data-to="students">Go to Students</button>`);
+    else if (!unassigned.length) availBody = empty('Everyone is assigned', 'All students in this category are already assigned to this programme.');
+    else if (!visible.length) availBody = empty('No matching students', 'Try a different search.');
+    else availBody = `<div class="pick-list">${availRows}</div>`;
+
+    const assignedStudents = asg.map(a => state.students.find(x => x.id === a.studentId)).filter(Boolean).filter(asMatch);
+    const asgRows = assignedStudents.map(s => `<div class="pick-row static">
+        <div class="pick-main"><div class="strong">${esc(s.name)}</div><div class="muted small">${esc(catName(s.catId))} · ${esc(teamName(s.teamId))}</div></div>
+        <div class="pick-side">${group ? '<span class="badge violet sm">Group leader</span>' : usage({ ...checkLimit(s, p), blocked: false, cur: studentCounts(s.id)[p.stage] })}</div>
+        <button class="btn sm" data-action="remove-assignment" data-pid="${esc(p.id)}" data-sid="${esc(s.id)}">Remove</button>
+      </div>`).join('');
+    let asgBody;
+    if (!asg.length) asgBody = empty(group ? 'No group leader yet' : 'No students assigned yet', group ? 'Choose one student to lead this group.' : 'Select students on the left and click Assign.');
+    else if (!assignedStudents.length) asgBody = empty('No matching students', 'Try a different search.');
+    else asgBody = `<div class="pick-list">${asgRows}</div>`;
+
+    const actions = group
+      ? `<button class="btn primary sm" data-action="assign-selected" ${ui.asSel.length === 1 ? '' : 'disabled'}>Assign as group leader</button>
+         ${ui.asSel.length ? `<button class="btn sm" data-action="as-clear">Clear</button>` : ''}`
+      : `<button class="btn sm" data-action="as-select-all" ${visEligible.length ? '' : 'disabled'}>${allSel ? 'Clear selection' : 'Select all'}</button>
+         <button class="btn primary sm" data-action="assign-selected" ${ui.asSel.length ? '' : 'disabled'}>Assign selected (${ui.asSel.length})</button>`;
+
+    return `
+      <div class="card" style="margin-bottom:16px"><div class="as-summary">
+        <div>${progLabel(p)}</div>
+        <div class="as-meta">${stageBadge(p.stage)}<span class="muted small">${esc(limitText)}</span></div>
+      </div></div>
+      <div class="grid-2" style="margin-top:0">
+        <div class="card">
+          <div class="card-head"><h2>Available students (${unassigned.length})</h2></div>
+          ${group ? `<div class="notice info" style="margin:12px 16px 0">${leaderTaken ? 'This group already has a leader. Remove the current leader to choose someone else.' : 'Group programme: pick <b>one</b> student as the group leader. They represent the whole group.'}</div>` : ''}
+          ${blockedAll ? `<div class="notice" style="margin:12px 16px 0">${icon('alert')} ${plural(blockedAll, 'student')} can’t be assigned — it would exceed their ${stageWord(p.stage).toLowerCase()} participation limit.</div>` : ''}
+          <div class="panel-actions" style="margin-top:12px">${actions}</div>
+          ${availBody}
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>${group ? 'Group leader' : `Assigned students (${asg.length})`}</h2></div>
+          ${asgBody}
+        </div>
+      </div>`;
+  }
+
   /* ---------- Router / render ---------- */
-  const routes = { dashboard: viewDashboard, category: viewCategory, team: viewTeam, students: viewStudents, programs: viewPrograms, settings: viewSettings, alert: viewAlert };
+  const routes = { dashboard: viewDashboard, category: viewCategory, team: viewTeam, students: viewStudents, programs: viewPrograms, assignment: viewAssignment, settings: viewSettings, alert: viewAlert };
   const currentRoute = () => { const r = location.hash.replace('#', ''); return routes[r] ? r : 'dashboard'; };
   let lastRoute = null;
 
@@ -419,7 +564,7 @@
     const r = currentRoute();
     const el = $('#list');
     if (!el) return;
-    el.innerHTML = r === 'students' ? studentList() : r === 'programs' ? programList() : alertList();
+    el.innerHTML = r === 'students' ? studentList() : r === 'programs' ? programList() : r === 'assignment' ? assignmentPanels() : alertList();
   }
 
   /* ---------- Form dialogs ---------- */
@@ -474,6 +619,7 @@
         if (!name) return fail('Please enter the student’s name.');
         if (!f.cat.value) return fail('Please select a category.');
         if (!f.team.value) return fail('Please select a team.');
+        if (st && f.cat.value !== st.catId && studentAssignments(st.id).length) return fail('This student has programme assignments. Remove them on the Program Assignment page before changing the category.');
         if (st) { st.name = name; st.catId = f.cat.value; st.teamId = f.team.value; }
         else { const s = { id: uid('s'), name, catId: f.cat.value, teamId: f.team.value }; state.students.push(s); state.activity[s.id] = { on: 0, off: 0 }; }
         toast(st ? 'Student updated.' : 'Student added.');
@@ -534,6 +680,11 @@
         if (!f.stage.value) return fail('Please select a stage type.');
         if (!f.type.value) return fail('Please select a program type.');
         if (!f.rule.value || !getRule(f.rule.value)) return fail('Please select an existing grading rule.');
+        if (pr) {
+          const n = progAssigned(pr.id).length;
+          if (n && (f.cat.value !== pr.catId || f.stage.value !== pr.stage)) return fail('This programme has assigned students. Remove the assignments before changing its category or stage type.');
+          if (n > 1 && f.type.value === 'group') return fail('A group programme can only have one assigned group leader. Remove the extra students first.');
+        }
         const data = { name, catId: f.cat.value, stage: f.stage.value, type: f.type.value, rule: Number(f.rule.value) };
         if (pr) Object.assign(pr, data); else state.programs.push({ id: uid('p'), ...data });
         toast(pr ? 'Program updated.' : 'Program added.');
@@ -634,14 +785,14 @@
     'bulk-students'() { bulkForm(); },
     'delete-student'(el) {
       const s = find(state.students, el.dataset.id);
-      confirmDialog({ title: 'Delete student', message: `Delete <b>${esc(s.name)}</b>? This cannot be undone.`, onConfirm() { state.students = state.students.filter(x => x.id !== s.id); delete state.activity[s.id]; toast('Student deleted.'); render(); } });
+      confirmDialog({ title: 'Delete student', message: `Delete <b>${esc(s.name)}</b>? This cannot be undone.`, onConfirm() { state.students = state.students.filter(x => x.id !== s.id); state.assignments = state.assignments.filter(a => a.studentId !== s.id); delete state.activity[s.id]; toast('Student deleted.'); render(); } });
     },
 
     'add-program'() { programForm(); },
     'edit-program'(el) { programForm(find(state.programs, el.dataset.id)); },
     'delete-program'(el) {
       const p = find(state.programs, el.dataset.id);
-      confirmDialog({ title: 'Delete program', message: `Delete <b>${esc(p.name)}</b>? This cannot be undone.`, onConfirm() { state.programs = state.programs.filter(x => x.id !== p.id); toast('Program deleted.'); render(); } });
+      confirmDialog({ title: 'Delete program', message: `Delete <b>${esc(p.name)}</b>? ${progAssigned(p.id).length ? 'Its student assignments will be removed too (student records are kept). ' : ''}This cannot be undone.`, onConfirm() { state.programs = state.programs.filter(x => x.id !== p.id); state.assignments = state.assignments.filter(a => a.programId !== p.id); toast('Program deleted.'); render(); } });
     },
 
     'toggle-unlimited'(el) {
@@ -650,6 +801,42 @@
       lim[kind] = lim[kind] == null ? 3 : null;
       toast(lim[kind] == null ? 'Set to unlimited.' : 'Limit enabled. Adjust the number as needed.');
       render();
+    },
+
+    'as-clear'() { ui.asSel = []; refreshList(); },
+    'as-select-all'() {
+      const p = progById(ui.asProg); if (!p) return;
+      const ids = asUnassigned(p).filter(x => !x.c.blocked && asMatch(x.s)).map(x => x.s.id);
+      ui.asSel = ids.every(id => ui.asSel.includes(id)) ? ui.asSel.filter(id => !ids.includes(id)) : [...new Set([...ui.asSel, ...ids])];
+      refreshList();
+    },
+    'assign-selected'() {
+      const p = progById(ui.asProg); if (!p) return;
+      if (p.type === 'group' && progAssigned(p.id).length) return toast('This group programme already has a leader. Remove them first.', 'error');
+      if (p.type === 'group' && ui.asSel.length !== 1) return toast('Select exactly one group leader.', 'error');
+      const pool = asPool(), added = [], rejected = [];
+      ui.asSel.forEach(id => {
+        const s = find(state.students, id);
+        if (!s || !pool.some(x => x.id === id)) return;
+        if (state.assignments.some(a => a.programId === p.id && a.studentId === id)) return; // no duplicates
+        const c = checkLimit(s, p);
+        if (c.blocked) { rejected.push(`${s.name} (${c.label} ${c.cur}/${limWord(c.lim)})`); return; }
+        state.assignments.push({ programId: p.id, studentId: id });
+        added.push(s.name);
+      });
+      ui.asSel = [];
+      if (rejected.length) toast(`Not assigned — would exceed the limit: ${rejected.join(', ')}`, 'error');
+      if (added.length) toast(p.type === 'group' ? `${added[0]} assigned as group leader.` : `${plural(added.length, 'student')} assigned to ${p.name}.`);
+      render();
+    },
+    'remove-assignment'(el) {
+      const p = progById(el.dataset.pid), s = find(state.students, el.dataset.sid);
+      if (!p || !s) return;
+      confirmDialog({
+        title: 'Remove assignment', confirmLabel: 'Remove',
+        message: `Remove <b>${esc(s.name)}</b> from <b>${esc(p.name)}</b>? Only the assignment is removed — the student record is kept.`,
+        onConfirm() { state.assignments = state.assignments.filter(a => !(a.programId === p.id && a.studentId === s.id)); toast('Assignment removed.'); render(); }
+      });
     },
 
     'add-rule'() { ruleForm(); },
@@ -679,6 +866,17 @@
   });
   document.addEventListener('change', e => {
     const t = e.target;
+    if (t.matches('[data-as]')) {
+      if (t.dataset.as === 'cat') { ui.asCat = t.value; ui.asProg = ''; } else ui.asProg = t.value;
+      ui.asSel = []; ui.asSearch = '';
+      render(); return;
+    }
+    if (t.matches('[data-as-pick]')) {
+      const id = t.dataset.asPick, p = progById(ui.asProg);
+      if (p && p.type === 'group') ui.asSel = [id];
+      else ui.asSel = t.checked ? [...new Set([...ui.asSel, id])] : ui.asSel.filter(x => x !== id);
+      refreshList(); return;
+    }
     if (!t.matches('[data-limit]')) return;
     const raw = t.value.trim(), n = Number(raw);
     if (raw === '' || !Number.isInteger(n) || n < 0) { toast('Enter a whole number (0 or more), or choose Unlimited.', 'error'); render(); return; }

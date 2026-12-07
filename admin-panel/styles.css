@@ -113,6 +113,25 @@ tr.row-alert td:first-child{box-shadow:inset 3px 0 0 var(--danger)}
 .badge.amber{background:var(--warn-soft);color:var(--warn)}
 .badge.blue{background:#e3eefb;color:#1f5a9e}
 
+/* Programme labels & assignment */
+.badge.sm{padding:1px 8px;font-size:11.5px;font-weight:500}
+.badge.violet{background:#ece8fb;color:#4b3a9e}
+.prog-sub{display:flex;gap:5px;flex-wrap:wrap;margin-top:3px}
+.as-controls{display:grid;grid-template-columns:1fr 1.5fr;gap:12px;padding:14px 16px 0}
+.as-summary{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 16px}
+.as-meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.panel-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--border);border-bottom:1px solid var(--border);background:#fafbfa}
+.pick-list{max-height:440px;overflow-y:auto}
+.pick-row{display:flex;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid #edf1ee;cursor:pointer}
+.pick-row:last-child{border-bottom:0}
+.pick-row:hover{background:#fafcfb}
+.pick-row.selected{background:var(--accent-soft)}
+.pick-row.blocked{cursor:not-allowed;background:#fcf7f7}
+.pick-row.static{cursor:default}
+.pick-row input{width:17px;height:17px;accent-color:var(--accent);flex:none}
+.pick-main{flex:1;min-width:0}
+.pick-side{text-align:right;font-size:12.5px}
+
 /* Empty */
 .empty{text-align:center;padding:38px 16px;color:var(--muted)}
 .empty h3{color:var(--text);font-size:15px;margin-bottom:4px}
@@ -161,6 +180,7 @@ tr.row-alert td:first-child{box-shadow:inset 3px 0 0 var(--danger)}
 
 /* Responsive */
 @media (max-width:900px){
+  .pick-list{max-height:none}
   .sidebar{transform:translateX(-100%)}
   body.nav-open .sidebar{transform:none;box-shadow:0 0 40px rgba(0,0,0,.2)}
   body.nav-open .backdrop{display:block;position:fixed;inset:0;background:rgba(18,28,23,.4);z-index:30}
@@ -173,6 +193,8 @@ tr.row-alert td:first-child{box-shadow:inset 3px 0 0 var(--danger)}
 @media (max-width:640px){
   .who{display:none}
   .form-row{grid-template-columns:1fr}
+  .as-controls{grid-template-columns:1fr}
+  table.cards .prog-sub{justify-content:flex-end}
   .toolbar .select{flex:1;min-width:130px}
   /* tables become cards */
   table.cards thead{display:none}
