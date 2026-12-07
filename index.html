@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Festora — MVP Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="bg-glow"></div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-dot"></span>
+        <span>Festora</span>
+      </a>
+      <span class="mvp-badge">MVP v1.0</span>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <section class="hero">
+      <p class="eyebrow">Project Workspace</p>
+      <h1>Festora Control Hub</h1>
+      <p class="subtitle">
+        Central launcher for Festora modules. Select a workspace below to manage operations.
+      </p>
+    </section>
+
+    <section class="modules-section" aria-label="Project Modules">
+      <div class="cards-grid" id="cardsGrid">
+        <!-- Primary Module: Admin Panel -->
+        <a href="admin-panel/" class="module-card" data-folder="admin-panel">
+          <div class="card-top">
+            <div class="icon-box">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+              </svg>
+            </div>
+            <span class="status-pill active">Ready</span>
+          </div>
+
+          <div class="card-body">
+            <h2>Admin Panel</h2>
+            <p>Manage events, participants, teams, scoring, and core festival settings.</p>
+          </div>
+
+          <div class="card-footer">
+            <span class="folder-path">/admin-panel</span>
+            <span class="arrow-icon" aria-hidden="true">→</span>
+          </div>
+        </a>
+
+        <!-- Copy the <a> block above when adding new modules later -->
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <p>&copy; <span id="year"></span> Festora. Built for MVP testing.</p>
+    </div>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
