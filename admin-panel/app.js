@@ -73,9 +73,9 @@
     ],
     // null = unlimited
     limits: {
-      c1: { on: 5, off: null },
-      c2: { on: 3, off: 4 },
-      c3: { on: 2, off: 3 }
+      c1: { mode: 'split', on: 5, off: 4, all: null },
+      c2: { mode: 'split', on: 3, off: 4, all: null },
+      c3: { mode: 'overall', on: null, off: null, all: 4 }
     },
     rules: [
       { number: 1, grades: [{ grade: 'A+', min: 90, point: 5 }, { grade: 'A', min: 80, point: 4 }, { grade: 'B', min: 70, point: 3 }, { grade: 'C', min: 60, point: 2 }] },
@@ -110,7 +110,10 @@
   const catName = id => id === ALL_ID ? 'All' : (state.categories.find(c => c.id === id)?.name ?? '—');
   const teamName = id => state.teams.find(t => t.id === id)?.name ?? '—';
   const getRule = n => state.rules.find(r => r.number === Number(n));
-  const limitFor = id => state.limits[id] || { on: null, off: null };
+  // mode 'split' = separate on-stage / off-stage limits; mode 'overall' = one combined limit.
+  // limitRaw = what is stored; limitFor = what is enforced (the unused limits are null = no restriction).
+  const limitRaw = id => ({ mode: 'split', on: null, off: null, all: null, ...(state.limits[id] || {}) });
+  const limitFor = id => { const r = limitRaw(id); return r.mode === 'overall' ? { ...r, on: null, off: null } : { ...r, all: null }; };
   const fmtLimit = v => v == null ? '∞' : v;
   const stageWord = s => s === 'on' ? 'On-stage' : 'Off-stage';
   const limWord = v => v == null ? 'Unlimited' : v;
@@ -127,14 +130,17 @@
 
   function alertRows() {
     return state.students.map(s => {
-      const a = studentCounts(s.id);
+      const c = studentCounts(s.id);
+      const a = { on: c.on, off: c.off, all: c.on + c.off };
       const lim = limitFor(s.catId);
       const onEx = lim.on != null && a.on > lim.on;
       const offEx = lim.off != null && a.off > lim.off;
-      const reasons = [];
-      if (onEx) reasons.push(`On-stage ${a.on}/${lim.on}`);
-      if (offEx) reasons.push(`Off-stage ${a.off}/${lim.off}`);
-      return { s, a, lim, onEx, offEx, exceeded: onEx || offEx, reasons };
+      const allEx = lim.all != null && a.all > lim.all;
+      const reasons = [], msgs = [];
+      if (onEx) { reasons.push(`On-stage ${a.on}/${lim.on}`); msgs.push('On-stage limit exceeded'); }
+      if (offEx) { reasons.push(`Off-stage ${a.off}/${lim.off}`); msgs.push('Off-stage limit exceeded'); }
+      if (allEx) { reasons.push(`Overall ${a.all}/${lim.all}`); msgs.push('Overall limit exceeded'); }
+      return { s, a, lim, onEx, offEx, allEx, exceeded: onEx || offEx || allEx, reasons, msgs };
     });
   }
   const exceededCount = () => alertRows().filter(r => r.exceeded).length;
@@ -357,20 +363,30 @@
   }
 
   function limitCell(cat, kind) {
-    const v = limitFor(cat.id)[kind];
+    const v = limitRaw(cat.id)[kind];
     const unl = v == null;
     return `<div class="limit-cell">
-      <input class="input" type="number" min="0" step="1" data-limit="${kind}" data-cat="${cat.id}" value="${unl ? '' : v}" placeholder="${unl ? '∞' : ''}" ${unl ? 'disabled' : ''} aria-label="${esc(cat.name)} ${kind === 'on' ? 'on-stage' : 'off-stage'} limit">
+      <input class="input" type="number" min="0" step="1" data-limit="${kind}" data-cat="${cat.id}" value="${unl ? '' : v}" placeholder="${unl ? '∞' : ''}" ${unl ? 'disabled' : ''} aria-label="${esc(cat.name)} ${kind === 'on' ? 'on-stage' : kind === 'off' ? 'off-stage' : 'overall'} limit">
       <button type="button" class="toggle ${unl ? 'on' : ''}" data-action="toggle-unlimited" data-cat="${cat.id}" data-kind="${kind}" aria-pressed="${unl}">${unl ? icon('check') : ''}Unlimited</button>
     </div>`;
   }
   function settingsLimits() {
     if (!state.categories.length) return `<div class="card">${empty('No categories yet', 'Create a category first to set its participation limits.', `<button class="btn primary" data-action="goto" data-to="category">Go to Category</button>`)}</div>`;
+    const rows = state.categories.map(c => {
+      const m = limitRaw(c.id).mode;
+      const seg = `<div class="seg" role="group" aria-label="Limit type for ${esc(c.name)}">
+        <button type="button" class="${m === 'split' ? 'active' : ''}" aria-pressed="${m === 'split'}" data-action="set-limit-mode" data-cat="${c.id}" data-mode="split">On / Off-stage</button>
+        <button type="button" class="${m === 'overall' ? 'active' : ''}" aria-pressed="${m === 'overall'}" data-action="set-limit-mode" data-cat="${c.id}" data-mode="overall">Overall</button></div>`;
+      const body = m === 'split'
+        ? `<div class="limit-group"><div><div class="limit-label">On-stage</div>${limitCell(c, 'on')}</div><div><div class="limit-label">Off-stage</div>${limitCell(c, 'off')}</div></div>`
+        : `<div class="limit-group"><div><div class="limit-label">Overall (on-stage + off-stage)</div>${limitCell(c, 'all')}</div></div>`;
+      return `<tr><td data-label="Category" class="strong">${esc(c.name)}</td><td data-label="Limit type">${seg}</td><td data-label="Limits">${body}</td></tr>`;
+    }).join('');
     return `
-      <div class="notice info" style="margin-bottom:14px">Set how many programs a student may join. On-stage and off-stage limits are independent. “Unlimited” means no restriction. The general “All” category is not listed here.</div>
+      <div class="notice info" style="margin-bottom:14px">Choose one limit type for each category: either separate <b>On-stage</b> and <b>Off-stage</b> limits, or a single <b>Overall</b> limit for all programmes combined. “Unlimited” means no restriction. New categories start with On / Off-stage. The general “All” category is not listed here.</div>
       <div class="card"><div class="table-wrap"><table class="cards">
-        <thead><tr><th>Category</th><th>On-stage limit</th><th>Off-stage limit</th></tr></thead>
-        <tbody>${state.categories.map(c => `<tr><td data-label="Category" class="strong">${esc(c.name)}</td><td data-label="On-stage">${limitCell(c, 'on')}</td><td data-label="Off-stage">${limitCell(c, 'off')}</td></tr>`).join('')}</tbody>
+        <thead><tr><th>Category</th><th>Limit type</th><th>Limits</th></tr></thead>
+        <tbody>${rows}</tbody>
       </table></div></div>`;
   }
 
@@ -397,15 +413,16 @@
     if (!state.students.length) return empty('No students yet', 'Add students to see their participation here.');
     if (!rows.length) return empty('No matching students', 'Try changing the search or filters.');
     rows.sort((a, b) => Number(b.exceeded) - Number(a.exceeded));
-    const cnt = (n, lim, ex) => `<span class="${ex ? 'over' : ''}">${n}</span> <span class="muted small">/ ${lim == null ? 'Unlimited' : lim}</span>`;
-    return `<div class="table-wrap"><table class="cards"><thead><tr><th>Student</th><th>Team</th><th>Category</th><th class="num">On-stage</th><th class="num">Off-stage</th><th>Status</th></tr></thead><tbody>
+    const cnt = (n, lim, ex, na) => na ? `<span>${n}</span> <span class="muted small">/ —</span>` : `<span class="${ex ? 'over' : ''}">${n}</span> <span class="muted small">/ ${lim == null ? 'Unlimited' : lim}</span>`;
+    return `<div class="table-wrap"><table class="cards"><thead><tr><th>Student</th><th>Team</th><th>Category</th><th class="num">On-stage</th><th class="num">Off-stage</th><th class="num">Overall</th><th>Status</th></tr></thead><tbody>
       ${rows.map(r => `<tr class="${r.exceeded ? 'row-alert' : ''}">
         <td data-label="Student" class="strong">${esc(r.s.name)}</td>
         <td data-label="Team">${esc(teamName(r.s.teamId))}</td>
         <td data-label="Category">${esc(catName(r.s.catId))}</td>
-        <td data-label="On-stage" class="num">${cnt(r.a.on, r.lim.on, r.onEx)}</td>
-        <td data-label="Off-stage" class="num">${cnt(r.a.off, r.lim.off, r.offEx)}</td>
-        <td data-label="Status">${r.exceeded ? `<span class="badge red">Exceeded</span><div class="small over" style="margin-top:3px">${r.onEx ? 'On-stage limit exceeded' : ''}${r.onEx && r.offEx ? '<br>' : ''}${r.offEx ? 'Off-stage limit exceeded' : ''}</div>` : '<span class="badge green">Normal</span>'}</td>
+        <td data-label="On-stage" class="num">${cnt(r.a.on, r.lim.on, r.onEx, r.lim.mode === 'overall')}</td>
+        <td data-label="Off-stage" class="num">${cnt(r.a.off, r.lim.off, r.offEx, r.lim.mode === 'overall')}</td>
+        <td data-label="Overall" class="num">${cnt(r.a.all, r.lim.all, r.allEx, r.lim.mode !== 'overall')}</td>
+        <td data-label="Status">${r.exceeded ? `<span class="badge red">Exceeded</span><div class="small over" style="margin-top:3px">${r.msgs.join('<br>')}</div>` : '<span class="badge green">Normal</span>'}</td>
       </tr>`).join('')}</tbody></table></div><div class="list-meta">Showing ${rows.length} of ${state.students.length}</div>`;
   }
   function viewAlert() {
@@ -439,9 +456,12 @@
   }
   const asPool = () => ui.asCat === ALL_ID ? state.students : state.students.filter(s => s.catId === ui.asCat);
   function checkLimit(s, p) {
-    const cur = studentCounts(s.id)[p.stage];
-    const lim = limitFor(s.catId)[p.stage];
-    return { cur, lim, label: stageWord(p.stage), blocked: lim != null && cur + 1 > lim };
+    const cn = studentCounts(s.id), L = limitFor(s.catId);
+    const cur = cn[p.stage], lim = L[p.stage], total = cn.on + cn.off;
+    const problems = [];
+    if (lim != null && cur + 1 > lim) problems.push({ kind: p.stage, label: stageWord(p.stage), cur, lim });
+    if (L.all != null && total + 1 > L.all) problems.push({ kind: 'all', label: 'Overall', cur: total, lim: L.all });
+    return { cur, lim, total, allLim: L.all, mode: L.mode, label: stageWord(p.stage), problems, blocked: problems.length > 0 };
   }
   const asMatch = s => { const q = ui.asSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || teamName(s.teamId).toLowerCase().includes(q); };
   function asUnassigned(p) {
@@ -484,10 +504,15 @@
     const visible = unassigned.filter(x => asMatch(x.s));
     const visEligible = visible.filter(x => !x.c.blocked);
     const blockedAll = unassigned.filter(x => x.c.blocked).length;
+    const blockedLabels = [...new Set(unassigned.filter(x => x.c.blocked).flatMap(x => x.c.problems.map(y => y.label)))];
     const allSel = visEligible.length > 0 && visEligible.every(x => ui.asSel.includes(x.s.id));
-    const usage = c => `<span class="${c.blocked ? 'over' : ''}">${c.label} ${c.cur}</span><span class="muted"> / ${limWord(c.lim)}</span>`;
+    const usage = (c, f) => c.mode === 'overall'
+      ? `<div><span class="${f.all ? 'over' : ''}">Overall ${c.total}</span><span class="muted"> / ${limWord(c.allLim)}</span></div>`
+      : `<div><span class="${f.stage ? 'over' : ''}">${c.label} ${c.cur}</span><span class="muted"> / ${limWord(c.lim)}</span></div>`;
+    const availFlags = c => ({ stage: c.problems.some(x => x.kind !== 'all'), all: c.problems.some(x => x.kind === 'all') });
+    const heldFlags = c => ({ stage: c.lim != null && c.cur > c.lim, all: c.allLim != null && c.total > c.allLim });
     const limitText = ui.asCat === ALL_ID ? 'Limits follow each student’s own category.'
-      : `${catName(ui.asCat)} limit — ${stageWord(p.stage)}: ${limWord(limitFor(ui.asCat)[p.stage])}`;
+      : (() => { const L = limitFor(ui.asCat); return L.mode === 'overall' ? `${catName(ui.asCat)} limit — Overall: ${limWord(L.all)}` : `${catName(ui.asCat)} limits — On-stage: ${limWord(L.on)} · Off-stage: ${limWord(L.off)}`; })();
 
     const availRows = visible.map(({ s, c }) => {
       const sel = ui.asSel.includes(s.id);
@@ -495,7 +520,7 @@
       return `<label class="pick-row ${sel ? 'selected' : ''} ${c.blocked ? 'blocked' : ''}">
         <input type="${group ? 'radio' : 'checkbox'}" name="as-pick" data-as-pick="${esc(s.id)}" ${sel ? 'checked' : ''} ${dis ? 'disabled' : ''}>
         <div class="pick-main"><div class="strong">${esc(s.name)}</div><div class="muted small">${esc(catName(s.catId))} · ${esc(teamName(s.teamId))}</div></div>
-        <div class="pick-side">${usage(c)}${c.blocked ? `<div><span class="badge red sm">Limit reached</span></div>` : ''}</div>
+        <div class="pick-side">${usage(c, availFlags(c))}${c.blocked ? `<div><span class="badge red sm">${esc(c.problems.map(x => x.label).join(' + '))} limit reached</span></div>` : ''}</div>
       </label>`;
     }).join('');
 
@@ -508,7 +533,7 @@
     const assignedStudents = asg.map(a => state.students.find(x => x.id === a.studentId)).filter(Boolean).filter(asMatch);
     const asgRows = assignedStudents.map(s => `<div class="pick-row static">
         <div class="pick-main"><div class="strong">${esc(s.name)}</div><div class="muted small">${esc(catName(s.catId))} · ${esc(teamName(s.teamId))}</div></div>
-        <div class="pick-side">${group ? '<span class="badge violet sm">Group leader</span>' : usage({ ...checkLimit(s, p), blocked: false, cur: studentCounts(s.id)[p.stage] })}</div>
+        <div class="pick-side">${group ? '<span class="badge violet sm">Group leader</span>' : (() => { const c = checkLimit(s, p); return usage(c, heldFlags(c)); })()}</div>
         <button class="btn sm" data-action="remove-assignment" data-pid="${esc(p.id)}" data-sid="${esc(s.id)}">Remove</button>
       </div>`).join('');
     let asgBody;
@@ -531,7 +556,7 @@
         <div class="card">
           <div class="card-head"><h2>Available students (${unassigned.length})</h2></div>
           ${group ? `<div class="notice info" style="margin:12px 16px 0">${leaderTaken ? 'This group already has a leader. Remove the current leader to choose someone else.' : 'Group programme: pick <b>one</b> student as the group leader. They represent the whole group.'}</div>` : ''}
-          ${blockedAll ? `<div class="notice" style="margin:12px 16px 0">${icon('alert')} ${plural(blockedAll, 'student')} can’t be assigned — it would exceed their ${stageWord(p.stage).toLowerCase()} participation limit.</div>` : ''}
+          ${blockedAll ? `<div class="notice" style="margin:12px 16px 0">${icon('alert')} ${plural(blockedAll, 'student')} can’t be assigned — it would exceed their ${blockedLabels.join(' / ').toLowerCase()} participation limit.</div>` : ''}
           <div class="panel-actions" style="margin-top:12px">${actions}</div>
           ${availBody}
         </div>
@@ -580,7 +605,7 @@
         if (name.toLowerCase() === 'all') return fail('“All” is a built-in category and cannot be created manually.');
         if (nameTaken(state.categories, name, cat?.id)) return fail('A category with this name already exists.');
         if (cat) cat.name = name;
-        else { const c = { id: uid('c'), name }; state.categories.push(c); state.limits[c.id] = { on: null, off: null }; }
+        else { const c = { id: uid('c'), name }; state.categories.push(c); state.limits[c.id] = { mode: 'split', on: null, off: null, all: null }; }
         toast(cat ? 'Category updated.' : 'Category added.');
         render(); return true;
       }
@@ -797,7 +822,7 @@
 
     'toggle-unlimited'(el) {
       const { cat, kind } = el.dataset;
-      const lim = state.limits[cat] = state.limits[cat] || { on: null, off: null };
+      const lim = state.limits[cat] = state.limits[cat] || { mode: 'split', on: null, off: null, all: null };
       lim[kind] = lim[kind] == null ? 3 : null;
       toast(lim[kind] == null ? 'Set to unlimited.' : 'Limit enabled. Adjust the number as needed.');
       render();
@@ -820,7 +845,7 @@
         if (!s || !pool.some(x => x.id === id)) return;
         if (state.assignments.some(a => a.programId === p.id && a.studentId === id)) return; // no duplicates
         const c = checkLimit(s, p);
-        if (c.blocked) { rejected.push(`${s.name} (${c.label} ${c.cur}/${limWord(c.lim)})`); return; }
+        if (c.blocked) { rejected.push(`${s.name} (${c.problems.map(x => `${x.label} ${x.cur}/${x.lim}`).join(', ')})`); return; }
         state.assignments.push({ programId: p.id, studentId: id });
         added.push(s.name);
       });
@@ -837,6 +862,13 @@
         message: `Remove <b>${esc(s.name)}</b> from <b>${esc(p.name)}</b>? Only the assignment is removed — the student record is kept.`,
         onConfirm() { state.assignments = state.assignments.filter(a => !(a.programId === p.id && a.studentId === s.id)); toast('Assignment removed.'); render(); }
       });
+    },
+
+    'set-limit-mode'(el) {
+      const { cat, mode } = el.dataset;
+      state.limits[cat] = { ...limitRaw(cat), mode };
+      toast(mode === 'overall' ? 'Using one overall limit for this category.' : 'Using separate on-stage and off-stage limits.');
+      render();
     },
 
     'add-rule'() { ruleForm(); },
