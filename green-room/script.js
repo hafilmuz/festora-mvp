@@ -9,6 +9,8 @@
      6. Views          Dashboard + Programme details rendering
      7. Scratch        scratch-to-reveal popup
      8. App            router + event handling
+   v1.1: auto code allocation on Finish, shared judging evaluation status, reopen blocked once judging is closed
+   (rules live in Completion / Backend / Judging so they can move to a server unchanged)
    ===================================================================== */
 'use strict';
 
@@ -98,7 +100,8 @@ const State = {
     const saved = Repo.getProgramme(pid) || {};
     const st = {
       status: saved.status || 'not_started', students: saved.students || {}, swaps: saved.swaps || [],
-      completedAt: saved.completedAt || null, reopenCount: saved.reopenCount || 0
+      completedAt: saved.completedAt || null, reopenCount: saved.reopenCount || 0,
+      evaluation: saved.evaluation || 'not_started' // 'not_started' | 'open' | 'closed' — shared with the Judging Panel
     };
     AdminData.assignedStudentIds(pid).forEach(sid => {
       if (!st.students[sid]) st.students[sid] = { reported: false, code: null, pending: null };
@@ -112,10 +115,10 @@ const State = {
 const Stats = {
   programme(pid) {
     const st = State.get(pid), ids = AdminData.assignedStudentIds(pid);
-    let reported = 0, codes = 0;
-    ids.forEach(id => { const r = st.students[id]; if (r.reported) reported++; if (r.code) codes++; });
+    let reported = 0, codes = 0, toAllocate = 0;
+    ids.forEach(id => { const r = st.students[id]; if (r.reported) reported++; if (r.code) codes++; if (r.reported && !r.code) toAllocate++; });
     const total = ids.length;
-    return { st, ids, total, reported, codes, remaining: total - reported, notReported: total - reported, withoutCodes: total - codes, status: st.status };
+    return { st, ids, total, reported, codes, remaining: total - reported, notReported: total - reported, withoutCodes: total - codes, toAllocate, evaluation: st.evaluation, status: st.status };
   },
   overall() {
     const o = { programmes: 0, not_started: 0, in_progress: 0, completed: 0, students: 0, reported: 0, codes: 0 };
@@ -229,21 +232,38 @@ const Swap = {
   }
 };
 
-/* ---- Completion / reopen ---- */
+/* ---- Completion / reopen ----
+   Finish: Reported students missing a code are auto-allocated unique random letters (never to Not Reported
+   students). Everything is computed first and saved once, so a programme is never half-finished.
+   Reopen: refused whenever the judging evaluation is Closed (enforced here, not only in the UI). */
+const EVAL_TEXT = { not_started: 'Not Started', open: 'Open', closed: 'Closed' };
+const EVAL_CLOSED_MSG = 'The judging evaluation for this programme has already been closed, so it cannot be reopened. Code letters can no longer be changed.';
 const Completion = {
   finish(pid) {
-    const st = State.get(pid);
-    if (!isOpen(st)) return;
-    // clear unrevealed reservations so letters are not held by an unfinished scratch
-    Object.values(st.students).forEach(r => { r.pending = null; });
+    const st = State.get(pid), ids = AdminData.assignedStudentIds(pid);
+    if (!isOpen(st)) return { error: 'This programme is not open.' };
+    ids.forEach(id => { st.students[id].pending = null; }); // drop unrevealed reservations
+    const need = ids.filter(id => { const r = st.students[id]; return r.reported && !r.code; });
+    if (need.length) {
+      const used = new Set(ids.map(id => st.students[id].code).filter(Boolean)), pool = [];
+      for (let i = 0; pool.length < need.length; i++) { const l = Letters.fromIndex(i); if (!used.has(l)) pool.push(l); }
+      const letters = Random.shuffle(pool);
+      need.forEach((id, i) => { st.students[id].code = letters[i]; st.students[id].autoAllocated = true; });
+    }
+    const codes = ids.map(id => st.students[id].code).filter(Boolean);
+    const ok = ids.every(id => !st.students[id].reported || st.students[id].code) && new Set(codes).size === codes.length;
+    if (!ok) return { error: 'Code allocation failed. The programme was not finished.' };
     st.status = 'completed'; st.completedAt = Date.now();
     State.save(pid, st);
+    return { ok: true, allocated: need.length };
   },
   reopen(pid) {
     const st = State.get(pid);
-    if (st.status !== 'completed') return;
+    if (st.status !== 'completed') return { error: 'Only a completed programme can be reopened.' };
+    if (st.evaluation === 'closed') return { error: EVAL_CLOSED_MSG, code: 'EVALUATION_CLOSED' };
     st.status = 'in_progress'; st.reopenCount += 1; // reporting, codes and history stay untouched
     State.save(pid, st);
+    return { ok: true };
   }
 };
 
@@ -256,9 +276,46 @@ const AdminAuth = {
   async verify(password) { await delay(250); return password === DEMO_ADMIN_PASSWORD; }
 };
 
+/* ---- Backend facade (simulated API) ----
+   The UI only talks to these methods. Each one validates on its own, so a disabled button is never the
+   only protection. Swap the bodies for fetch() calls when a server exists. */
+const Backend = {
+  finishProgramme: pid => Completion.finish(pid),
+  async reopenProgramme(pid, password) {
+    const st = State.get(pid);
+    if (st.status !== 'completed') return { error: 'Only a completed programme can be reopened.' };
+    if (st.evaluation === 'closed') return { error: EVAL_CLOSED_MSG, code: 'EVALUATION_CLOSED' }; // checked before the password
+    if (!(await AdminAuth.verify(password))) return { error: 'Incorrect password. The programme was not reopened.', code: 'BAD_PASSWORD' };
+    return Completion.reopen(pid);
+  }
+};
+
+/* ---- Judging Panel integration ----
+   The Judging Panel reads the SAME programme record (status + codes). It keeps no copy of the codes;
+   it only owns the `evaluation` field. Demo buttons in the Green Room drive these two methods. */
+const Judging = {
+  codes(pid) { // read-only view of the Green Room allocation
+    const st = State.get(pid);
+    return AdminData.assignedStudentIds(pid).filter(id => st.students[id].code).map(id => ({ studentId: id, code: st.students[id].code }));
+  },
+  startEvaluation(pid) {
+    const st = State.get(pid);
+    if (st.status !== 'completed') return { error: 'The Green Room must finish this programme before judging can begin.' };
+    if (st.evaluation === 'closed') return { error: 'The evaluation is already closed.' };
+    st.evaluation = 'open'; State.save(pid, st); return { ok: true };
+  },
+  closeEvaluation(pid) {
+    const st = State.get(pid);
+    if (st.status !== 'completed') return { error: 'The programme is not completed.' };
+    if (st.evaluation !== 'open') return { error: 'Only an open evaluation can be closed.' };
+    st.evaluation = 'closed'; State.save(pid, st); return { ok: true };
+  }
+};
+
 /* ---- Demo seed data (first run only) ---- */
 const Seed = {
   run() {
+    this.runV11();
     if (Repo.isSeeded()) return;
     const rec = (reported, code) => ({ reported, code: code || null, pending: null });
     // Light Music — in progress: 5 reported, 2 already have codes
@@ -269,6 +326,13 @@ const Seed = {
       students: { s101: rec(true, 'B'), s104: rec(true, 'A'), s108: rec(true, 'C'), s112: rec(false) },
       swaps: [{ ts: Date.now() - 4000e3, aName: 'Ahmed Ali', aOld: 'A', aNew: 'B', bName: 'Suhail Ameen', bOld: 'B', bNew: 'A' }] });
     Repo.markSeeded();
+  },
+  runV11() { // Qirath: completed + evaluation closed → Reopen is disabled
+    if (Repo.getProgramme('p3') || Repo.getProgramme('seeded.v11')) return;
+    const rec = (reported, code) => ({ reported, code: code || null, pending: null });
+    Repo.saveProgramme('p3', { status: 'completed', completedAt: Date.now() - 7200e3, reopenCount: 0, evaluation: 'closed', swaps: [],
+      students: { s301: rec(true, 'B'), s302: rec(true, 'A'), s303: rec(true, 'C'), s304: rec(false), s305: rec(false) } });
+    Repo.saveProgramme('seeded.v11', true);
   }
 };
 
@@ -329,7 +393,7 @@ const DashboardView = {
     const pct = s.total ? Math.round(s.reported / s.total * 100) : 0;
     const actions = s.status === 'not_started' ? `<button class="btn primary" data-action="open" data-id="${p.id}">Start Program</button>`
       : s.status === 'in_progress' ? `<button class="btn primary" data-action="open" data-id="${p.id}">Continue Program</button>`
-      : `<button class="btn" data-action="open" data-id="${p.id}">View</button><button class="btn" data-action="reopen" data-id="${p.id}">Reopen Program</button>`;
+      : `<button class="btn" data-action="open" data-id="${p.id}">View</button><button class="btn" data-action="reopen" data-id="${p.id}" ${s.evaluation === 'closed' ? 'disabled title="Judging evaluation is closed"' : ''}>Reopen Program</button>`;
     return `<article class="p-card">
       <div class="p-top"><div><div class="p-name">${esc(p.name)}</div>${progBadges(p)}</div>${statusPill(s.status)}</div>
       <div class="p-nums">
@@ -338,6 +402,7 @@ const DashboardView = {
         <div class="p-num"><b>${s.codes}</b><span>Codes given</span></div>
       </div>
       <div class="bar" title="${pct}% reported"><i style="width:${pct}%"></i></div>
+      ${s.status === 'completed' ? `<div class="lock-note">${s.evaluation === 'closed' ? '🔒 Judging closed — cannot be reopened' : 'Judging: ' + EVAL_TEXT[s.evaluation]}</div>` : ''}
       <div class="p-actions">${actions}</div>
     </article>`;
   },
@@ -405,7 +470,8 @@ const DetailsView = {
         <div class="stats" style="margin:14px 0 0">${tile('Total assigned', s.total)}${tile('Reported', s.reported)}${tile('Remaining', s.remaining)}${tile('Codes assigned', s.codes)}</div>
         ${open ? `<div class="d-actions"><button class="btn" data-action="swap" ${s.codes >= 2 ? '' : 'disabled'}>⇄ Swap Code Letters</button><button class="btn primary" data-action="finish">Finish Program</button></div>` : ''}
       </div>
-      ${s.status === 'completed' ? `<div class="banner done"><span><b>Completed ${s.st.completedAt ? fmtTime(s.st.completedAt) : ''}.</b> Reporting, code allocation and swapping are locked.</span><button class="btn" data-action="reopen" data-id="${pid}">Reopen Program</button></div>` : ''}
+      ${s.status === 'completed' ? `<div class="banner done"><span><b>Completed ${s.st.completedAt ? fmtTime(s.st.completedAt) : ''}.</b> Reporting, code allocation and swapping are locked.${s.evaluation === 'closed' ? '<br>🔒 The judging evaluation is closed, so this programme can no longer be reopened.' : ''}</span><button class="btn" data-action="reopen" data-id="${pid}" ${s.evaluation === 'closed' ? 'disabled title="Judging evaluation is closed"' : ''}>Reopen Program</button></div>
+      <div class="banner info" style="display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap"><span><b>Judging Panel</b> (demo controls) · Evaluation: <b>${EVAL_TEXT[s.evaluation]}</b></span><span>${s.evaluation === 'not_started' ? '<button class="btn sm" data-action="judge-start">Judge: start entering marks</button>' : s.evaluation === 'open' ? '<button class="btn sm" data-action="judge-close">Judge: close evaluation</button>' : ''}</span></div>` : ''}
       ${p.type === 'group' ? `<div class="banner info">Group programme — only the assigned group leader is listed. The leader represents the whole group.</div>` : ''}`;
   },
   render(pid) {
@@ -533,16 +599,21 @@ const Popups = {
     const s = Stats.programme(pid);
     const row = (l, v, warn) => `<div>${l}</div><div class="v ${warn && v > 0 ? 'warnv' : ''}">${v}</div>`;
     Modal.open('Finish programme?', `
-      <div class="sum">${row('Total assigned students', s.total)}${row('Reported students', s.reported)}${row('Not reported students', s.notReported, true)}${row('Code letters allocated', s.codes)}${row('Students without codes', s.withoutCodes, true)}</div>
-      <p class="muted small" style="margin-top:12px">Finishing locks reporting, code allocation and code swapping. You can still finish with missing reports or codes; a programme can be reopened later with the admin password.</p>`,
+      <div class="sum">${row('Total assigned students', s.total)}${row('Reported students', s.reported)}${row('Not reported students (no code needed)', s.notReported)}${row('Reported with a code letter', s.reported - s.toAllocate)}${row('Reported without a code (auto-allocated on finish)', s.toAllocate, true)}</div>
+      <p class="muted small" style="margin-top:12px">${s.toAllocate ? `Unique random code letters will be allocated automatically to the ${plural(s.toAllocate, 'reported student')} without one — no scratching needed. ` : ''}Not Reported students stay absent and get no code. Finishing locks reporting, code allocation and swapping; a programme can be reopened later with the admin password, unless judging has been closed.</p>`,
       { footer: `<button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="fin-ok">Finish Program</button>` });
     $('#fin-ok').addEventListener('click', () => {
-      Completion.finish(pid); Modal.close(); Toast.show('Programme completed'); location.hash = '#/';
+      const res = Backend.finishProgramme(pid);
+      Modal.close();
+      if (res.error) return Toast.show(res.error, 'error');
+      Toast.show(res.allocated ? `Programme completed · ${plural(res.allocated, 'code letter')} allocated automatically` : 'Programme completed');
+      location.hash = '#/';
       if (App.pid === null) App.render();
     });
   },
   openReopen(pid) {
     const p = AdminData.programme(pid);
+    if (State.get(pid).evaluation === 'closed') return Toast.show(EVAL_CLOSED_MSG, 'error');
     Modal.open('Reopen programme', `
       <p>Enter the admin password to reopen <b>${esc(p.name)}</b>. Existing reports and code letters are kept.</p>
       <form id="pw-form" class="field" style="margin-top:12px" autocomplete="off">
@@ -554,10 +625,13 @@ const Popups = {
       { footer: `<button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="pw-ok">Reopen Program</button>` });
     const submit = async () => {
       const btn = $('#pw-ok'), err = $('#pw-err'); err.hidden = true; btn.disabled = true;
-      const ok = await AdminAuth.verify($('#pw').value);
+      const res = await Backend.reopenProgramme(pid, $('#pw').value);
       btn.disabled = false;
-      if (!ok) { err.textContent = 'Incorrect password. The programme was not reopened.'; err.hidden = false; $('#pw').select(); return; }
-      Completion.reopen(pid); Modal.close(); Toast.show('Programme reopened');
+      if (res.error) {
+        if (res.code === 'EVALUATION_CLOSED') { Modal.close(); Toast.show(res.error, 'error'); App.refresh(); return; }
+        err.textContent = res.error; err.hidden = false; $('#pw').select(); return;
+      }
+      Modal.close(); Toast.show('Programme reopened');
       if (location.hash === '#/programme/' + pid) App.render(); else location.hash = '#/programme/' + pid;
     };
     $('#pw-ok').addEventListener('click', submit);
@@ -600,6 +674,17 @@ const App = {
       const res = CodeAllocation.prepare(App.pid, el.dataset.sid);
       if (res.error) { Toast.show(res.error, 'error'); DetailsView.refresh(App.pid); return; }
       Scratch.open(App.pid, el.dataset.sid, res.letter);
+    },
+    'judge-start'() {
+      const res = Judging.startEvaluation(App.pid);
+      Toast.show(res.error || 'Judging evaluation opened', res.error ? 'error' : 'ok'); App.refresh();
+    },
+    'judge-close'() {
+      const pid = App.pid;
+      confirmModal('Close evaluation?', 'Closing the judging evaluation permanently disables Reopen Program for this programme.', 'Close evaluation', () => {
+        const res = Judging.closeEvaluation(pid);
+        Toast.show(res.error || 'Judging evaluation closed', res.error ? 'error' : 'ok'); App.refresh();
+      }, true);
     },
     swap() { Popups.openSwap(App.pid); },
     'swap-pick'(el) { Popups.pickSwap(App.pid, el.dataset.sid); },
